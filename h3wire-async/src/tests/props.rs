@@ -1448,6 +1448,8 @@ fn check(w: &World, mock: &[MockObs]) -> Result<(), String> {
     if w.exec.panics() > 0 {
         return Err("a task panicked".into());
     }
+    // A dropped connection closes it too (`Driver::drop`).
+    let closed = mock.iter().any(|o| matches!(o, MockObs::Close { .. }));
     let sides = [Side::Client, Side::Server].into_iter().zip(&w.limits);
     for ((side, l), sh) in sides
         .zip(&w.shared)
@@ -1456,8 +1458,9 @@ fn check(w: &World, mock: &[MockObs]) -> Result<(), String> {
         let info = ConnInfo::new(sh.clone());
         let (queued, reservations, _) = info.__debug_recv_accounting();
         let bound = l.cap + l.demand.max(crate::state::MIN_CHARGE) * reservations;
-        // After a kill, `drain_after_loss` queues what the dead transport holds, unbounded.
-        if w.killed_at.is_none() && queued > bound {
+        // After a kill or a CONNECTION_CLOSE, `drain_after_loss` queues what the dead
+        // transport holds, unbounded.
+        if w.killed_at.is_none() && !closed && queued > bound {
             return Err(format!(
                 "{side:?}: {queued} body bytes queued > C + D × {reservations} = {bound}"
             ));
